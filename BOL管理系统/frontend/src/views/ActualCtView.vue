@@ -96,12 +96,13 @@
             <span v-if="devData" class="sct-filter-count">
               匹配 {{ devData.stats.matched }} 对 · 超差 <b style="color: var(--color-danger)">{{ devData.stats.over_count }}</b>
               （偏高 {{ devData.stats.above_count }} / 偏低 {{ devData.stats.below_count }}）
+              · 本年（{{ devData.volume_year }}）Volume 前 {{ devData.volume_top_n }} 项目，展示 TOP{{ devData.stats.shown_count }}
             </span>
           </div>
 
           <div v-if="devLoading" class="loading-hint">加载中...</div>
           <template v-else-if="devData">
-            <ChartCard v-if="devData.items.length" title="ACT vs Std 哑铃图 TOP20（按 |偏差%| 降序）" subtitle="纵轴 = 差值（ACT − Std，秒）· 浅蓝点 = Std 基准（0）· 深蓝点 = ACT 差值 · 连线红 = 偏高（慢于标准）/ 绿 = 偏低（快于标准）" :option="devChartOption" :height="500" />
+            <ChartCard v-if="devData.items.length" title="ACT vs Std 哑铃图 TOP20（按 |偏差%| 降序）" subtitle="仅含本年 Volume 前 40 项目 · 纵轴 = 差值（ACT − Std，秒）· 浅蓝点 = Std 基准（0）· 深蓝点 = ACT 差值 · 连线红 = 偏高（慢于标准）/ 绿 = 偏低（快于标准）" :option="devChartOption" :height="500" />
             <el-table :data="devData.items" stripe border size="small" max-height="450" style="width: 100%; margin-top: 16px">
               <el-table-column prop="company" label="工厂" width="70" />
               <el-table-column prop="line_nr" label="产线" width="90" />
@@ -130,6 +131,11 @@
                   </span>
                 </template>
               </el-table-column>
+              <el-table-column label="本年Volume" width="100" align="right" sortable :sort-by="(row) => row.volume">
+                <template #default="{ row }">
+                  <span class="num-cell">{{ row.volume != null ? row.volume.toLocaleString() : '-' }}</span>
+                </template>
+              </el-table-column>
               <el-table-column prop="bol_nr" label="BOL编号" width="160" show-overflow-tooltip />
               <el-table-column label="Std提交日期" width="110" show-overflow-tooltip>
                 <template #default="{ row }">
@@ -155,6 +161,9 @@
               <el-option v-for="p in filterOptions.projects" :key="p.code" :label="p.code" :value="p.code" />
             </el-select>
             <el-input v-model="projectName" placeholder="项目名称" readonly size="default" style="width: 240px; margin-left: 10px" />
+            <el-select v-model="filters.date_range" size="default" style="width: 120px; margin-left: 10px" title="线平衡图数据时间范围">
+              <el-option v-for="o in DATE_RANGE_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+            </el-select>
             <el-button type="primary" size="default" style="margin-left: 12px" :disabled="!canQuery" @click="queryLbBp">查询</el-button>
           </div>
 
@@ -180,7 +189,7 @@
             </div>
             <ChartCard
               title="线平衡图"
-              :subtitle="`${lbData.company} · ${lbData.line_nr} · ${lbData.project_code}`"
+              :subtitle="lbSubtitle"
               :option="lbChartOption"
               :height="380"
               @chart-click="handleStationBarClick"
@@ -229,10 +238,12 @@
                 <div class="station-date-range-bar">
                   <span class="range-label">数据时间范围：</span>
                   <el-select v-model="stationDateRange" size="small" style="width: 130px" @change="onDateRangeChange">
-                    <el-option label="近 3 个月" value="3m" />
-                    <el-option label="近 6 个月" value="6m" />
-                    <el-option label="近 1 年" value="1y" />
-                    <el-option label="近 2 年" value="2y" />
+                    <el-option label="最近 1 周" value="1w" />
+                    <el-option label="最近 2 周" value="2w" />
+                    <el-option label="最近 3 周" value="3w" />
+                    <el-option label="最近 1 个月" value="1m" />
+                    <el-option label="最近 2 个月" value="2m" />
+                    <el-option label="最近 3 个月" value="3m" />
                     <el-option label="全部历史" value="all" />
                   </el-select>
                   <span class="range-info" v-if="stationDetail.period">
@@ -253,7 +264,7 @@
                         <el-option label="30 秒" :value="30" />
                       </el-select>
                       <span v-if="stationDetail.histogram?.filtered_out > 0" class="histogram-filter-info">
-                        已剔除异常 {{ stationDetail.histogram.filtered_out }} 条（IQR 范围: {{ stationDetail.histogram.iqr_lower }}~{{ stationDetail.histogram.iqr_upper }}s）
+                        已剔除异常 {{ stationDetail.histogram.filtered_out }} 条（P1~P99 + IQR 双重过滤，保留范围: {{ stationDetail.histogram.iqr_lower }}~{{ stationDetail.histogram.iqr_upper }}s）
                       </span>
                       <span v-else-if="stationDetail.histogram?.total > 0" class="histogram-filter-info">
                         样本 {{ stationDetail.histogram.total }} 条，无异常剔除
@@ -262,7 +273,7 @@
                     <ChartCard title="工位节拍直方图" :subtitle="`${stationDetail.period?.start_date} 至 ${stationDetail.period?.end_date}`" :option="stationHistogramOption" :height="320" />
                   </el-tab-pane>
                   <el-tab-pane label="工位节拍工时均值极差图" name="daily">
-                    <ChartCard title="工位节拍工时均值极差图" :subtitle="`最近 ${stationDetail.period?.months || 3} 个月的日均值与极差`" :option="stationDailyOption" :height="300" />
+                    <ChartCard title="工位节拍工时均值极差图" :subtitle="`${stationDetail.period?.start_date} 至 ${stationDetail.period?.end_date} 的日均值与极差`" :option="stationDailyOption" :height="300" />
                   </el-tab-pane>
                   <el-tab-pane label="休哈特控制图 (Xbar-R)" name="xbar_r">
                     <div class="xbar-r-info">
@@ -317,12 +328,15 @@
               <el-option v-for="p in filterOptions.projects" :key="p.code" :label="p.code" :value="p.code" />
             </el-select>
             <el-input v-model="projectName" placeholder="项目名称" readonly size="default" style="width: 240px; margin-left: 10px" />
+            <el-select v-model="filters.date_range" size="default" style="width: 120px; margin-left: 10px" title="箱线图数据时间范围">
+              <el-option v-for="o in DATE_RANGE_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+            </el-select>
             <el-button type="primary" size="default" style="margin-left: 12px" :disabled="!canQuery" @click="queryLbBp">查询</el-button>
           </div>
 
           <div v-if="bpLoading" class="loading-hint">加载中...</div>
           <template v-else-if="bpData">
-            <ChartCard title="工位CT分布（箱线图）" :subtitle="`${bpData.company} · ${bpData.line_nr} · ${bpData.project_code}`" :option="boxPlotOption" :height="420" />
+            <ChartCard title="工位CT分布（箱线图）" :subtitle="bpSubtitle" :option="boxPlotOption" :height="420" />
           </template>
           <el-empty v-else description="请选择筛选条件后点击查询" />
         </el-tab-pane>
@@ -466,8 +480,25 @@ const filters = reactive({
   company: 'BJ',
   line_nr: 'BJFA1',
   project_code: 'T6763',
+  // 线平衡数据时间范围：all=全部历史，3m/6m/1y/2y（仅对 Real Line Balance 生效）
+  date_range: 'all',
 })
 const projectName = ref('')
+
+// 时间范围下拉选项与展示标签（线平衡图与箱线图共用；与后端 RANGE_PRESETS 对应）
+const DATE_RANGE_OPTIONS = [
+  { value: '1w', label: '最近 1 周' },
+  { value: '2w', label: '最近 2 周' },
+  { value: '3w', label: '最近 3 周' },
+  { value: '1m', label: '最近 1 个月' },
+  { value: '2m', label: '最近 2 个月' },
+  { value: '3m', label: '最近 3 个月' },
+  { value: 'all', label: '全部历史' },
+]
+const dateRangeLabel = computed(() => {
+  const hit = DATE_RANGE_OPTIONS.find((o) => o.value === filters.date_range)
+  return hit ? hit.label : '全部历史'
+})
 
 const filterOptions = reactive({
   companies: [],
@@ -606,7 +637,7 @@ const trendPeriodText = computed(() => {
   return `近3月 ${fmt(p.recent)} · ${isMom ? '环比基期' : '同比基期'} ${fmt(isMom ? p.prev : p.yoy)}`
 })
 
-const trendChartSubtitle = computed(() => `${trendCompany.value || '全部工厂'} · ${trendPeriodText.value} · 月度瓶颈CT中位数 · 3月均值对比 · ⚠ = 疑似数据异常（接近 2 倍关系）`)
+const trendChartSubtitle = computed(() => `${trendCompany.value || '全部工厂'} · ${trendPeriodText.value} · 月度瓶颈CT中位数 · 3月均值对比 · 仅统计两个窗口均覆盖≥2个月数据的条目 · ⚠ = 疑似数据异常（接近 2 倍关系）`)
 
 function trendBarOption(rows, color) {
   // 水平条形图：rank1 顶部（ECharts category 轴自下而上，需反转数组）
@@ -878,6 +909,29 @@ const lbData = ref(null)
 const lbLoading = ref(false)
 const lbError = ref('')
 
+// 线平衡图副标题：项目信息 + 当前数据时间范围
+const lbSubtitle = computed(() => {
+  if (!lbData.value) return ''
+  const base = `${lbData.value.company} · ${lbData.value.line_nr} · ${lbData.value.project_code}`
+  const p = lbData.value.period
+  if (p && p.start_date && p.end_date) {
+    return `${base} · ${dateRangeLabel.value}（${p.start_date} 至 ${p.end_date}）`
+  }
+  return `${base} · ${dateRangeLabel.value}`
+})
+
+// 箱线图副标题：项目信息 + 当前数据时间范围
+const bpSubtitle = computed(() => {
+  if (!bpData.value) return ''
+  const base = `${bpData.value.company} · ${bpData.value.line_nr} · ${bpData.value.project_code}`
+  const p = bpData.value.period
+  const note = ' · 须线=1.5×IQR 截断，停线等离群值不计入'
+  if (p && p.start_date && p.end_date) {
+    return `${base} · ${dateRangeLabel.value}（${p.start_date} 至 ${p.end_date}）${note}`
+  }
+  return `${base} · ${dateRangeLabel.value}${note}`
+})
+
 const lbChartOption = computed(() => {
   if (!lbData.value) return {}
   const stations = lbData.value.stations || []
@@ -932,8 +986,8 @@ const stationDetailLoading = ref(false)
 const stationDetailActiveTab = ref('histogram')
 // 直方图分组宽度：'auto' 或 数字（2/5/10/20/30 秒）
 const histogramBinSize = ref('auto')
-// 工位详情时间范围：3m/6m/1y/2y/all
-const stationDateRange = ref('3m')
+// 工位详情时间范围：1w/2w/3w/1m/2m/3m/all（默认最近1个月）
+const stationDateRange = ref('1m')
 // 最近一次查询工位详情的入参，用于切换分组宽度时重新加载
 const lastStationQuery = reactive({ company: '', line_nr: '', project_code: '', station_nr: '' })
 const stationDetail = reactive({
@@ -1186,7 +1240,7 @@ async function handleStationBarClick(params) {
   stationDetailDialogVisible.value = true
   stationDetailActiveTab.value = 'histogram'
   histogramBinSize.value = 'auto' // 重置为默认
-  stationDateRange.value = '3m' // 重置为默认近3月
+  stationDateRange.value = '1m' // 重置为默认最近1个月
   Object.assign(stationDetail, {
     company: lbData.value?.company || '',
     line_nr: lbData.value?.line_nr || '',
@@ -1274,7 +1328,8 @@ const boxPlotOption = computed(() => {
       trigger: 'item',
       formatter: (p) => {
         if (!p.data) return ''
-        return `<b>${p.name}</b><br/>最大值: ${p.data[5]}<br/>Q3: ${p.data[4]}<br/>中位数: ${p.data[3]}<br/>Q1: ${p.data[2]}<br/>最小值: ${p.data[1]}<br/>均值: ${p.data[6]}<br/>样本: ${p.data[7]}`
+        // data = [whisker_low, q1, median, q3, whisker_high, avg, sample_count, outlier_count, min, max]
+        return `<b>${p.name}</b><br/>须线上端: ${p.data[4]}<br/>Q3: ${p.data[3]}<br/>中位数: ${p.data[2]}<br/>Q1: ${p.data[1]}<br/>须线下端: ${p.data[0]}<br/>均值: ${p.data[5]}<br/>样本: ${p.data[6]}${p.data[7] > 0 ? `<br/><span style="color:#e6a23c">离群点: ${p.data[7]} 个（未入须线）</span>` : ''}<br/><span style="color:#909399;font-size:11px">原始范围 ${p.data[8]} ~ ${p.data[9]}s</span>`
       }
     },
     grid: { left: 55, right: 30, top: 30, bottom: 60, containLabel: true },
@@ -1294,7 +1349,8 @@ const boxPlotOption = computed(() => {
     series: [{
       name: '箱线图',
       type: 'boxplot',
-      data: boxData.map((x) => [x.min, x.q1, x.median, x.q3, x.max]),
+      // 须线用 Tukey 1.5×IQR 截断（whisker_low/high），停线等离群值不拉长须线
+      data: boxData.map((x) => [x.whisker_low, x.q1, x.median, x.q3, x.whisker_high, x.avg, x.sample_count, x.outlier_count, x.min, x.max]),
       itemStyle: { color: PALETTE[0], borderColor: PALETTE[0] }
     }]
   }
@@ -1308,6 +1364,8 @@ async function queryLbBp() {
     line_nr: filters.line_nr,
     project_code: filters.project_code,
   }
+  // 线平衡图与箱线图共用时间范围（all=全部历史；1w/2w/3w/1m/2m/3m 走按天表过滤）
+  const rangedParams = { ...params, date_range: filters.date_range || 'all' }
   lbLoading.value = true
   bpLoading.value = true
   // 先清空旧数据，避免无数据时仍展示上次的项目数据
@@ -1316,8 +1374,8 @@ async function queryLbBp() {
   lbError.value = ''
   try {
     const [lbRes, bpRes] = await Promise.all([
-      actualCtApi.lineBalance(params),
-      actualCtApi.boxPlot(params),
+      actualCtApi.lineBalance(rangedParams),
+      actualCtApi.boxPlot(rangedParams),
     ])
     lbData.value = lbRes
     bpData.value = bpRes

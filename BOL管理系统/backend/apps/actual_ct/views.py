@@ -15,7 +15,7 @@ from apps.actual_ct.serializers import (
 from apps.actual_ct.analysis import (
     fetch_ct_analysis_from_db, fetch_filter_options,
     execute_ope_query, OPE_CLEAN_WHERE, build_histogram, build_station_ct_analysis,
-    compute_represent_ct, filter_outliers_iqr, build_xbar_r_chart,
+    compute_represent_ct, filter_outliers_iqr, filter_outliers_dual, build_xbar_r_chart,
     quote_sql_value,
 )
 from bol_platform.plant_utils import normalize_plant, get_plant_raw_values
@@ -389,15 +389,24 @@ def _clean_ct_queryset(qs):
 
 
 class SctVsActView(APIView):
-    """SCT vs ACT 对比列表：按工厂筛选（空=全部），返回所有项目+产线+工艺的对比"""
+    """SCT vs ACT 对比列表：按工厂筛选（空=全部），返回所有项目+产线+工艺的对比
+
+    口径说明：IHR/CCR 开头的产线按工位采集（IHR 电动拉力线等），其 ACT 与
+    标准工时（整线节拍）口径无法对齐，暂不纳入本对比图，避免整体统计被误导。
+    """
+
+    # 不参与 SCT vs ACT 对比的产线编号前缀（不区分大小写）
+    EXCLUDED_LINE_PREFIXES = ('IHR', 'CCR')
 
     def get(self, request):
         company = request.query_params.get('company', '').strip()
 
-        # 1. 获取所有瓶颈工位 ACT 数据（最新记录）
+        # 1. 获取所有瓶颈工位 ACT 数据（最新记录；排除 IHR/CCR 开头的按工位采集产线）
         act_qs = BottleNeckCt.objects.filter(
             cycle_time_bottleneck__isnull=False
         )
+        for _prefix in self.EXCLUDED_LINE_PREFIXES:
+            act_qs = act_qs.exclude(line_nr__istartswith=_prefix.lower())
         if company:
             # 支持标准代码匹配所有变体（如 CJ 匹配 CC）
             raw_values = get_plant_raw_values(company)
@@ -491,33 +500,72 @@ class SctVsActView(APIView):
 
 
 class LineBalanceView(APIView):
-    """Real Line Balance：基于 RealCtExtract 计算线平衡率
+    """Real Line Balance：基于实测CT计算线平衡率
 
     IE 最佳实践：
         - 工位代表CT = P1-P99 百分位剔除 + Tukey IQR 双重过滤后的中位数
         - 线平衡率基于工位代表CT计算，抗离群点能力强于均值
+
+    数据范围切换（date_range 参数）：
+        - all（默认，向后兼容）：RealCtExtract 工位级全量表，全部历史数据
+        - 3m/6m/1y/2y：RealCtExtractPerDay 按天表，按 start_time 落入时间窗口过滤；
+          同一工位同一天如有多条记录（多次同步），仅保留 update_time 最新的一条
     """
+
+    RANGE_PRESETS = {
+        '3m': 90,
+        '6m': 180,
+        '1y': 365,
+        '2y': 730,
+        'all': None,  # None 表示不限（全部历史）
+    }
 
     def get(self, request):
         company = request.query_params.get('company', '').strip()
         line_nr = request.query_params.get('line_nr', '').strip()
         project_code = request.query_params.get('project_code', '').strip()
+        date_range = request.query_params.get('date_range', 'all').strip().lower()
 
         if not all([company, line_nr, project_code]):
             return Response({'error': '请选择工厂、产线和项目编号'}, status=400)
 
-        # 查询工位数据（清洗后）
-        records = _clean_ct_queryset(RealCtExtract.objects.filter(
-            company=company,
-            line_nr=line_nr,
-            project_code=project_code
-        )).values('station_nr', 'cycle_time', 'count', 'update_time', 'project_name')
+        end_date = date.today()
+        days = self.RANGE_PRESETS.get(date_range)
+        start_date = (end_date - timedelta(days=days)) if days else None
+
+        # 工厂别名展开：数据表可能存旧代码（如长春存 CC，标准代码为 CJ），
+        # 与 CascadeFilterView/SctVsActView 口径保持一致，避免选 CJ 查不到 CC 数据
+        company_values = get_plant_raw_values(company)
+        base_filter = dict(company__in=company_values, line_nr=line_nr, project_code=project_code)
+
+        if start_date is None:
+            # 全部历史：工位级全量表（原有口径）
+            records = _clean_ct_queryset(RealCtExtract.objects.filter(
+                **base_filter
+            )).values('station_nr', 'cycle_time', 'count', 'update_time', 'project_name')
+        else:
+            # 指定时间范围：按天表，同一工位同一天保留 update_time 最新一条
+            rows = _clean_ct_queryset(RealCtExtractPerDay.objects.filter(
+                **base_filter,
+                start_time__gte=start_date,
+                start_time__lte=end_date,
+            )).values('station_nr', 'cycle_time', 'start_time', 'update_time', 'project_name') \
+              .order_by('station_nr', 'start_time', 'update_time')
+            latest = {}
+            for r in rows:
+                latest[(r['station_nr'], r['start_time'])] = r
+            records = list(latest.values())
 
         # 按工位聚合
         station_data = defaultdict(list)
+        sample_total = 0
+        project_name = ''
         for r in records:
             if r['cycle_time'] is not None and r['cycle_time'] > 0:
                 station_data[r['station_nr']].append(float(r['cycle_time']))
+                sample_total += 1
+                if not project_name:
+                    project_name = r.get('project_name') or ''
 
         stations = []
         for sn, cts in sorted(station_data.items(), key=lambda x: _sort_key(x[0])):
@@ -548,43 +596,111 @@ class LineBalanceView(APIView):
         station_count = len(stations)
         line_balance_rate = round(total_ct / (bottleneck['avg_ct'] * station_count) * 100, 2) if bottleneck['avg_ct'] > 0 else 0
 
-        project_name = records[0]['project_name'] if records else ''
-
-        return Response({
+        payload = {
             'company': company,
             'line_nr': line_nr,
             'project_code': project_code,
-            'project_name': project_name or '',
+            'project_name': project_name,
             'line_balance_rate': line_balance_rate,
             'station_count': station_count,
             'bottleneck_station': bottleneck['station_nr'],
             'bottleneck_ct': bottleneck['avg_ct'],
             'total_ct': round(total_ct, 2),
+            'date_range': date_range,
             'stations': stations,
-        })
+        }
+        # 指定时间范围时附带窗口信息，便于前端展示
+        if start_date is not None:
+            payload['period'] = {
+                'start_date': start_date.isoformat(),
+                'end_date': end_date.isoformat(),
+                'date_range': date_range,
+                'sample_count': sample_total,
+            }
+        return Response(payload)
 
 
 class BoxPlotView(APIView):
-    """箱线图：基于 RealCtExtract，按工位计算 min/Q1/median/Q3/max"""
+    """箱线图：按工位计算 min/Q1/median/Q3/max
+
+    数据范围切换（date_range 参数，与 LineBalanceView / StationCtDetailView 口径一致）：
+        - all（默认，向后兼容）：RealCtExtract 工位级全量表，全部历史数据
+        - 1w/2w/3w/1m/2m/3m（及 6m/1y/2y 兼容）：OPE 明细视图
+          OPE.V_fact_cn_realTimeCT_overView（记录级 CT，与工位详情直方图同源），
+          按 [Update Date] 落入时间窗口过滤，样本为每次采集的真实 CT 值
+    """
+
+    RANGE_PRESETS = {
+        '1w': 7,
+        '2w': 14,
+        '3w': 21,
+        '1m': 30,
+        '2m': 60,
+        '3m': 90,
+        '6m': 180,
+        '1y': 365,
+        '2y': 730,
+        'all': None,  # None 表示不限（全部历史）
+    }
 
     def get(self, request):
         company = request.query_params.get('company', '').strip()
         line_nr = request.query_params.get('line_nr', '').strip()
         project_code = request.query_params.get('project_code', '').strip()
+        date_range = request.query_params.get('date_range', 'all').strip().lower()
 
         if not all([company, line_nr, project_code]):
             return Response({'error': '请选择工厂、产线和项目编号'}, status=400)
 
-        records = _clean_ct_queryset(RealCtExtract.objects.filter(
-            company=company,
-            line_nr=line_nr,
-            project_code=project_code
-        )).values('station_nr', 'cycle_time', 'project_name')
+        end_date = date.today()
+        days = self.RANGE_PRESETS.get(date_range)
+        start_date = (end_date - timedelta(days=days)) if days else None
+
+        # 工厂别名展开（与 LineBalanceView/SctVsActView 口径一致，如 CJ 匹配 CC）
+        company_values = get_plant_raw_values(company)
+        if start_date is None:
+            # 全部历史：工位级全量表（原有口径）
+            records = _clean_ct_queryset(RealCtExtract.objects.filter(
+                company__in=company_values,
+                line_nr=line_nr,
+                project_code=project_code
+            )).values('station_nr', 'cycle_time', 'project_name')
+        else:
+            # 指定时间范围：OPE 明细视图（记录级 CT，与工位详情直方图同源，样本量充足）
+            where_clauses = [
+                OPE_CLEAN_WHERE,
+                f"company IN {_build_in_clause(sorted({c for c in company_values if c}))}",
+                f"lineNr = {quote_sql_value(line_nr)}",
+                f"projectCode = {quote_sql_value(project_code)}",
+                f"[Update Date] >= {quote_sql_value(start_date)}",
+                f"[Update Date] <= {quote_sql_value(end_date)}",
+            ]
+            sql = (
+                "SELECT stationNr, cycleTime, projectName "
+                f"FROM OPE.V_fact_cn_realTimeCT_overView WHERE {' AND '.join(where_clauses)}"
+            )
+            try:
+                ope_rows = execute_ope_query(sql)
+            except Exception as e:
+                return Response({'error': f'箱线图查询失败（OPE 数据仓库不可达）: {e}'}, status=502)
+            records = [
+                {
+                    'station_nr': r.get('stationNr'),
+                    'cycle_time': r.get('cycleTime'),
+                    'project_name': r.get('projectName'),
+                }
+                for r in ope_rows
+            ]
 
         station_data = defaultdict(list)
+        sample_total = 0
+        project_name = ''
         for r in records:
             if r['cycle_time'] is not None and r['cycle_time'] > 0:
                 station_data[r['station_nr']].append(float(r['cycle_time']))
+                sample_total += 1
+                if not project_name:
+                    project_name = r.get('project_name') or ''
 
         box_data = []
         for sn, cts in sorted(station_data.items(), key=lambda x: _sort_key(x[0])):
@@ -592,26 +708,50 @@ class BoxPlotView(APIView):
             n = len(cts_sorted)
             q1 = statistics.median(cts_sorted[:n // 2]) if n >= 2 else cts_sorted[0]
             q3 = statistics.median(cts_sorted[(n + 1) // 2:]) if n >= 2 else cts_sorted[0]
+            # Tukey 1.5×IQR 须线截断：停线/异常采集产生的超长CT（如900s）会把
+            # min/max 须线拉满导致箱体被压扁，标准箱线图须线只画到 1.5×IQR 内的
+            # 最远数据点，超出部分计为离群点
+            iqr = q3 - q1
+            lower_fence = q1 - 1.5 * iqr
+            upper_fence = q3 + 1.5 * iqr
+            inliers = [v for v in cts if lower_fence <= v <= upper_fence]
+            whisker_low = min(inliers) if inliers else min(cts)
+            whisker_high = max(inliers) if inliers else max(cts)
+            outlier_count = n - len(inliers)
             box_data.append({
                 'station_nr': sn,
-                'min': round(min(cts), 2),
+                'whisker_low': round(whisker_low, 2),
                 'q1': round(q1, 2),
                 'median': round(statistics.median(cts), 2),
                 'q3': round(q3, 2),
+                'whisker_high': round(whisker_high, 2),
+                'min': round(min(cts), 2),
                 'max': round(max(cts), 2),
                 'avg': round(sum(cts) / len(cts), 2),
                 'sample_count': n,
+                'outlier_count': outlier_count,
             })
 
-        project_name = records[0]['project_name'] if records else ''
+        if not box_data:
+            return Response({'error': '无数据'}, status=404)
 
-        return Response({
+        payload = {
             'company': company,
             'line_nr': line_nr,
             'project_code': project_code,
-            'project_name': project_name or '',
+            'project_name': project_name,
+            'date_range': date_range,
             'box_data': box_data,
-        })
+        }
+        # 指定时间范围时附带窗口信息，便于前端展示
+        if start_date is not None:
+            payload['period'] = {
+                'start_date': start_date.isoformat(),
+                'end_date': end_date.isoformat(),
+                'date_range': date_range,
+                'sample_count': sample_total,
+            }
+        return Response(payload)
 
 
 class StationCtDetailView(APIView):
@@ -622,8 +762,13 @@ class StationCtDetailView(APIView):
         - start_date / end_date: 自定义日期（YYYY-MM-DD），优先级高于 date_range
     """
 
-    # 预设范围映射（天数）
+    # 预设范围映射（天数）；按周/月细颗粒度为主，保留长范围兼容旧入参
     RANGE_PRESETS = {
+        '1w': 7,
+        '2w': 14,
+        '3w': 21,
+        '1m': 30,
+        '2m': 60,
         '3m': 90,
         '6m': 180,
         '1y': 365,
@@ -639,8 +784,8 @@ class StationCtDetailView(APIView):
         # 直方图分组宽度（秒）：5/10/20 等；不传或 auto 表示按 bin_count=10 均分
         bin_size_param = request.query_params.get('bin_size', '').strip().lower()
 
-        # 时间范围解析
-        date_range = request.query_params.get('date_range', '3m').strip().lower()
+        # 时间范围解析（默认最近1个月；未知值回退最近1个月）
+        date_range = request.query_params.get('date_range', '1m').strip().lower()
         custom_start = request.query_params.get('start_date', '').strip()
         custom_end = request.query_params.get('end_date', '').strip()
 
@@ -682,7 +827,7 @@ class StationCtDetailView(APIView):
                 pass
 
         if start_date is None:
-            days = self.RANGE_PRESETS.get(date_range, 90)
+            days = self.RANGE_PRESETS.get(date_range, 30)
             if days is not None:
                 start_date = end_date - timedelta(days=days)
 
@@ -813,12 +958,15 @@ class ActualCtSearchView(APIView):
             count_rows = execute_ope_query(count_sql)
             total = count_rows[0]['cnt'] if count_rows else 0
 
-            # 直方图：取所有 CT 值，先做 IQR 异常剔除避免离群点拉宽值域
+            # 直方图：取所有 CT 值，先做 P1-P99 + IQR 双重异常剔除（与线平衡代表CT同口径），
+            # 避免停线等离群点拉宽值域
             hist_rows = execute_ope_query(hist_sql)
             ct_values = [float(r['cycleTime']) for r in hist_rows if r['cycleTime'] is not None]
-            kept_ct_values, filtered_out, iqr_lower, iqr_upper = filter_outliers_iqr(ct_values)
+            kept_ct_values, filtered_out, p1, p99, iqr_lower, iqr_upper = filter_outliers_dual(ct_values)
             histogram = build_histogram(kept_ct_values, bin_count=20)
             histogram['filtered_out'] = filtered_out
+            histogram['p1'] = round(p1, 2) if p1 is not None else None
+            histogram['p99'] = round(p99, 2) if p99 is not None else None
             histogram['iqr_lower'] = round(iqr_lower, 2) if iqr_lower is not None else None
             histogram['iqr_upper'] = round(iqr_upper, 2) if iqr_upper is not None else None
             histogram['total'] = len(ct_values)
@@ -866,7 +1014,9 @@ class CtTrendTopView(APIView):
       - 同比(YoY) = 近3个月均值 vs 去年同期3个月均值
       - 变化率 = (近3月均值 - 基期均值) / 基期均值 × 100
         正 = ACT CT 上升（恶化），负 = 下降（改善）
-    任一窗口无数据则该方向不计算（无兜底）。
+      - 入榜门槛：近3月窗口与基期窗口均需覆盖 ≥2 个有数据的自然月；
+        仅 1 个月样本的对比波动性过大，不与多月均值可比，不入榜（无兜底）
+    任一窗口无数据则该方向不计算。
     GET /api/actual-ct/ct-trend-top/?top=N&company=CJ
     """
 
@@ -924,14 +1074,17 @@ class CtTrendTopView(APIView):
             return sum(vals) / len(vals), len(vals)
 
         # 4) 逐 project+line 计算环比/同比变化率
+        #    入榜门槛：近3月窗口与基期窗口均需覆盖 >=2 个有数据的自然月，
+        #    单月均值波动性过大，不与多月均值可比
+        MIN_MONTHS = 2
         mom_rows, yoy_rows = [], []
         for key, medians in monthly_median.items():
             m = meta[key]
             recent_avg, recent_n = _window_avg(medians, recent3)
-            if recent_avg is None:
+            if recent_avg is None or recent_n < MIN_MONTHS:
                 continue
             base_avg, base_n = _window_avg(medians, prev3)
-            if base_avg and base_avg > 0:
+            if base_avg and base_avg > 0 and base_n >= MIN_MONTHS:
                 mom_rows.append({
                     **m,
                     'recent_avg': round(recent_avg, 2),
@@ -941,7 +1094,7 @@ class CtTrendTopView(APIView):
                     'change_pct': round((recent_avg - base_avg) / base_avg * 100, 1),
                 })
             yoy_avg, yoy_n = _window_avg(medians, yoy3)
-            if yoy_avg and yoy_avg > 0:
+            if yoy_avg and yoy_avg > 0 and yoy_n >= MIN_MONTHS:
                 yoy_rows.append({
                     **m,
                     'recent_avg': round(recent_avg, 2),
@@ -979,8 +1132,16 @@ class ActStdDeviationView(APIView):
     ACT = BottleNeckCt 每 project+line 最新瓶颈CT
     Std = BOL审批(Approved) 每 project+line+process 最新 CT
     偏差% = (ACT - Std) / Std × 100，正 = ACT 偏高（实际慢于标准），负 = 偏低
+
+    展示口径：仅统计「本年 CBCO Volume 前 40 的项目」，再按 |偏差%| 降序返回
+    TOP20。产量很小的项目不值得展示，避免小体量项目的大偏差%干扰整体判断。
+    Volume 来源：CMC cbco_records（CbcoRecord，与 analytics Top25 口径一致）；
+    本年无记录时回退到库中最新年份（跨年切换期保护）。
     GET /api/actual-ct/act-std-deviation/?threshold=10&company=CJ
     """
+
+    VOLUME_TOP_N = 40   # 本年产量前 N 的项目才参与展示
+    DEVIATION_TOP_N = 20  # 按 |偏差%| 降序最多返回条数
 
     def get(self, request):
         threshold = 10.0
@@ -990,9 +1151,33 @@ class ActStdDeviationView(APIView):
             pass
         company = request.query_params.get('company', '').strip()
 
+        from apps.budget_bol.cbco_models import CbcoRecord
+        from django.utils import timezone
+
+        # 0) 本年 CBCO Volume → 项目键映射（当年无数据时回退最新年份）
+        volume_map = {}  # pkey → volume
+        current_year = timezone.now().year
+        vol_years = set(CbcoRecord.objects.filter(volume__isnull=False)
+                        .values_list('year', flat=True).distinct())
+        if vol_years and current_year not in vol_years:
+            current_year = max(vol_years)
+        from apps.dynamic_bol.views import _extract_project_key
+        for r in CbcoRecord.objects.filter(
+            year=current_year, volume__isnull=False
+        ).values('program_number', 'volume'):
+            pkey = _extract_project_key(r['program_number'] or '')
+            if pkey and pkey not in volume_map:
+                volume_map[pkey] = r['volume'] or 0
+
+        # 本年 Volume 前 N 的项目键（项目级，不足则全部保留）
+        top_projects = {
+            pkey for pkey, _ in sorted(
+                volume_map.items(), key=lambda kv: -kv[1]
+            )[:self.VOLUME_TOP_N]
+        }
+
         # 1) ACT：每 project+line 取最新
         # 项目键用「数字+后缀」识别（O6248/T6248 同一项目），避免前缀差异漏匹配
-        from apps.dynamic_bol.views import _extract_project_key
         act_qs = BottleNeckCt.objects.filter(cycle_time_bottleneck__isnull=False)
         if company:
             act_qs = act_qs.filter(company__in=get_plant_raw_values(company))
@@ -1000,6 +1185,8 @@ class ActStdDeviationView(APIView):
         for r in act_qs.values('company', 'project_code', 'project_name', 'line_nr',
                                'cycle_time_bottleneck', 'update_time').order_by('-update_time'):
             pkey = _extract_project_key(r['project_code']) or r['project_code']
+            if pkey not in top_projects:
+                continue  # 非 Volume 前 40 项目，跳过
             key = (pkey, r['line_nr'])
             if key not in act_map:
                 act_map[key] = {
@@ -1009,6 +1196,7 @@ class ActStdDeviationView(APIView):
                     'line_nr': r['line_nr'],
                     'act': float(r['cycle_time_bottleneck']),
                     'act_update_time': r['update_time'].isoformat() if r['update_time'] else None,
+                    'volume': volume_map.get(pkey, 0),
                 }
 
         # 2) Std：Approved 最新 CT（project+line+process），按项目键索引
@@ -1047,6 +1235,7 @@ class ActStdDeviationView(APIView):
                     'act': round(act['act'], 2),
                     'deviation': round(deviation, 2),
                     'deviation_pct': round(dev_pct, 1),
+                    'volume': act['volume'],
                     'submit_date': std['submit_date'],
                     'act_update_time': act['act_update_time'],
                     'bol_nr': std['bol_nr'],
@@ -1054,11 +1243,17 @@ class ActStdDeviationView(APIView):
 
         items.sort(key=lambda x: -abs(x['deviation_pct']))
 
+        over_count = len(items)
+        items = items[:self.DEVIATION_TOP_N]
+
         return Response({
             'threshold': threshold,
+            'volume_year': current_year,
+            'volume_top_n': self.VOLUME_TOP_N,
             'stats': {
                 'matched': matched,
-                'over_count': len(items),
+                'over_count': over_count,
+                'shown_count': len(items),
                 'above_count': sum(1 for i in items if i['deviation_pct'] > 0),
                 'below_count': sum(1 for i in items if i['deviation_pct'] < 0),
             },
