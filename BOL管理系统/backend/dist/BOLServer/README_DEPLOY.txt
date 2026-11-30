@@ -1,6 +1,6 @@
 ﻿============================================================
   BOL 管理分析平台 - 独立可执行程序部署包
-  打包时间: 2026-11-06 16:38:10
+  打包时间: 2026-11-26 10:03:51
 ============================================================
 
 [部署步骤]
@@ -16,11 +16,11 @@
 [部署后自检]
   以下任一项缺失，说明解压/复制不完整，或已被杀毒软件删除：
     _internal\staticfiles\index.html          前端入口
-    _internal\staticfiles\assets/index-DQ7r91ah.js
+    _internal\staticfiles\assets/index-DpzQYi0P.js
                                                 前端入口 JS（缺失则页面白屏）
     _internal\staticfiles\admin\              Django 后台静态资源
     _internal\apps\                           业务模块资源（migrations 等）
-  本次打包静态文件总数: 214 个
+  本次打包静态文件总数: 216 个
   本次 BOLServer.exe 体积: 10.3 MB
 
 [数据库配置]

@@ -3,8 +3,7 @@
  True,
  False,
  True,
- 'C:\\WorkFile\\D\\OPEX\\04-Digital_development\\2026\\AI Agent Development '
- 'Application\\BOL管理系统\\.venv\\Lib\\site-packages\\PyInstaller\\bootloader\\images\\icon-console.ico',
+ 'C:\\python\\Lib\\site-packages\\PyInstaller\\bootloader\\images\\icon-console.ico',
  versioninfo.VSVersionInfo(ffi=versioninfo.FixedFileInfo(filevers=(2, 3, 0, 0), prodvers=(2, 3, 0, 0), mask=0x3f, flags=0x0, OS=0x40004, fileType=1, subtype=0x0, date=(0, 0)), kids=[versioninfo.StringFileInfo([versioninfo.StringTable('080404b0', [versioninfo.StringStruct('CompanyName', 'Inalfa BOL Management'), versioninfo.StringStruct('FileDescription', 'BOL Management and Analysis Platform Server'), versioninfo.StringStruct('FileVersion', '2.3.0.0'), versioninfo.StringStruct('InternalName', 'BOLServer'), versioninfo.StringStruct('LegalCopyright', 'Copyright (C) 2026 Inalfa. Internal use only.'), versioninfo.StringStruct('OriginalFilename', 'BOLServer.exe'), versioninfo.StringStruct('ProductName', 'BOL Management and Analysis Platform'), versioninfo.StringStruct('ProductVersion', '2.3.0.0')])]), versioninfo.VarFileInfo([versioninfo.VarStruct('Translation', [2052, 1200])])]),
  False,
  False,
@@ -59,28 +58,22 @@
    'Application\\BOL管理系统\\backend\\build\\bol_server\\localpycs\\pyimod04_pywin32.pyc',
    'PYMODULE'),
   ('pyiboot01_bootstrap',
-   'C:\\WorkFile\\D\\OPEX\\04-Digital_development\\2026\\AI Agent Development '
-   'Application\\BOL管理系统\\.venv\\Lib\\site-packages\\PyInstaller\\loader\\pyiboot01_bootstrap.py',
+   'C:\\python\\Lib\\site-packages\\PyInstaller\\loader\\pyiboot01_bootstrap.py',
    'PYSOURCE'),
   ('pyi_rth_inspect',
-   'C:\\WorkFile\\D\\OPEX\\04-Digital_development\\2026\\AI Agent Development '
-   'Application\\BOL管理系统\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks\\pyi_rth_inspect.py',
+   'C:\\python\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks\\pyi_rth_inspect.py',
    'PYSOURCE'),
   ('pyi_rth_pkgutil',
-   'C:\\WorkFile\\D\\OPEX\\04-Digital_development\\2026\\AI Agent Development '
-   'Application\\BOL管理系统\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks\\pyi_rth_pkgutil.py',
+   'C:\\python\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks\\pyi_rth_pkgutil.py',
    'PYSOURCE'),
   ('pyi_rth_multiprocessing',
-   'C:\\WorkFile\\D\\OPEX\\04-Digital_development\\2026\\AI Agent Development '
-   'Application\\BOL管理系统\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks\\pyi_rth_multiprocessing.py',
+   'C:\\python\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks\\pyi_rth_multiprocessing.py',
    'PYSOURCE'),
   ('pyi_rth_cryptography_openssl',
-   'C:\\WorkFile\\D\\OPEX\\04-Digital_development\\2026\\AI Agent Development '
-   'Application\\BOL管理系统\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\rthooks\\pyi_rth_cryptography_openssl.py',
+   'C:\\python\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\rthooks\\pyi_rth_cryptography_openssl.py',
    'PYSOURCE'),
   ('pyi_rth_django',
-   'C:\\WorkFile\\D\\OPEX\\04-Digital_development\\2026\\AI Agent Development '
-   'Application\\BOL管理系统\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks\\pyi_rth_django.py',
+   'C:\\python\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks\\pyi_rth_django.py',
    'PYSOURCE'),
   ('run_server',
    'C:\\WorkFile\\D\\OPEX\\04-Digital_development\\2026\\AI Agent Development '
@@ -89,9 +82,8 @@
  [],
  False,
  False,
- 1794877269,
+ 1795658384,
  [('run.exe',
-   'C:\\WorkFile\\D\\OPEX\\04-Digital_development\\2026\\AI Agent Development '
-   'Application\\BOL管理系统\\.venv\\Lib\\site-packages\\PyInstaller\\bootloader\\Windows-64bit-intel\\run.exe',
+   'C:\\python\\Lib\\site-packages\\PyInstaller\\bootloader\\Windows-64bit-intel\\run.exe',
    'EXECUTABLE')],
  'C:\\python\\python312.dll')

@@ -143,10 +143,13 @@ def build_station_ct_analysis(records, months=3, bin_size=None):
 
     values = [item['cycle_time'] for item in normalized_records]
 
-    # 直方图渲染前剔除 IQR 异常值，避免离群点拉宽值域导致正常数据被挤压
-    hist_values, filtered_out, iqr_lower, iqr_upper = filter_outliers_iqr(values)
+    # 直方图渲染前做 P1-P99 + IQR 双重过滤（与线平衡代表CT同口径），
+    # 停线等超长CT不会拉宽值域导致正常数据被挤压
+    hist_values, filtered_out, p1, p99, iqr_lower, iqr_upper = filter_outliers_dual(values)
     histogram = build_histogram(hist_values, bin_count=10, bin_size=bin_size)
     histogram['filtered_out'] = filtered_out
+    histogram['p1'] = round(p1, 2) if p1 is not None else None
+    histogram['p99'] = round(p99, 2) if p99 is not None else None
     histogram['iqr_lower'] = round(iqr_lower, 2) if iqr_lower is not None else None
     histogram['iqr_upper'] = round(iqr_upper, 2) if iqr_upper is not None else None
     histogram['total'] = len(values)
@@ -398,6 +401,25 @@ def filter_outliers_percentile(values, lower_pct=1, upper_pct=99):
         return list(values), 0, lower_bound, upper_bound
     filtered_out = len(values) - len(kept)
     return kept, filtered_out, lower_bound, upper_bound
+
+
+def filter_outliers_dual(values):
+    """直方图渲染前的双重异常过滤：P1-P99 百分位剔除 + Tukey IQR (1.5×IQR)。
+
+    与 compute_represent_ct（线平衡工位代表CT）完全同口径：
+        1. P1-P99 百分位剔除：先去除两端极值（如停线期间记录的超长CT）
+        2. Tukey IQR：进一步剔除箱线图外的离群点
+
+    Returns:
+        (保留值列表, 总剔除数量, p1, p99, iqr_lower, iqr_upper)
+    """
+    if not values or len(values) < 4:
+        return list(values or []), 0, None, None, None, None
+    # 第一步：P1-P99 百分位剔除
+    kept, p_filtered, p1, p99 = filter_outliers_percentile(values, 1, 99)
+    # 第二步：Tukey IQR 剔除
+    kept, iqr_filtered, iqr_lower, iqr_upper = filter_outliers_iqr(kept)
+    return kept, p_filtered + iqr_filtered, p1, p99, iqr_lower, iqr_upper
 
 
 def compute_represent_ct(values):
